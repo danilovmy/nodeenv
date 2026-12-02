@@ -1,0 +1,87 @@
+name: Windows CI timing
+
+on:
+  push:
+    branches:
+      - codex/nodeenv-ci-timing
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: e5966c46863a4b7b15359d6a5de147541dbd053f
+          path: baseline
+          persist-credentials: false
+
+      - uses: actions/checkout@v7
+        with:
+          ref: efbae98b328ec5252dc254df1ebfb89f3f72fe7a
+          path: optimized
+          persist-credentials: false
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.13'
+
+      - name: Time both revisions
+        shell: pwsh
+        env:
+          NO_COLOR: '1'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+
+          python --version
+          foreach ($variant in 'baseline', 'optimized') {
+            Write-Output "::group::$variant"
+            $bootstrap = Join-Path $env:RUNNER_TEMP "$variant-bootstrap"
+            $env:PIP_CACHE_DIR = Join-Path $env:RUNNER_TEMP "$variant-pip-cache"
+            $env:VIRTUALENV_OVERRIDE_APP_DATA = Join-Path $env:RUNNER_TEMP "$variant-virtualenv-cache"
+            python -m venv $bootstrap
+            $python = Join-Path $bootstrap 'Scripts/python.exe'
+
+            Push-Location $variant
+            try {
+              $install = [Diagnostics.Stopwatch]::StartNew()
+              if ($variant -eq 'baseline') {
+                & $python -m pip install --upgrade pip
+                & $python -m pip install -r requirements-dev.txt
+              } else {
+                & $python -m pip install tox
+              }
+              $install.Stop()
+
+              $tests = [Diagnostics.Stopwatch]::StartNew()
+              & $python -m tox -e py313 -- tests --durations=15 --color=no |
+                Tee-Object -Variable toxLines
+              $tests.Stop()
+
+              $lint = [Diagnostics.Stopwatch]::new()
+              if ($variant -eq 'baseline') {
+                $lint.Start()
+                & (Join-Path $bootstrap 'Scripts/flake8.exe') --extend-ignore=E127 nodeenv.py tests utils
+                $lint.Stop()
+              }
+            } finally {
+              Pop-Location
+              Write-Output '::endgroup::'
+            }
+
+            $total = $install.Elapsed.TotalSeconds + $tests.Elapsed.TotalSeconds + $lint.Elapsed.TotalSeconds
+            $metrics = 'Bootstrap install {0:F2}s | tox {1:F2}s | extra lint {2:F2}s | total {3:F2}s' -f
+              $install.Elapsed.TotalSeconds, $tests.Elapsed.TotalSeconds, $lint.Elapsed.TotalSeconds, $total
+            $timings = $toxLines | Where-Object {
+              $_ -match '^\s*(py313:\s*OK|[\d.]+s\s+(call|setup|teardown)\s|=+.*\d+ passed)'
+            }
+            $details = @($metrics) + @($timings)
+            @("### $variant", '', '~~~text') + $details + @('~~~', '') |
+              Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            $encoded = ($details -join "%0A").Replace('%', '%25').Replace('%250A', '%0A')
+            Write-Output ('::notice title=Timing {0}::{1}' -f $variant, $encoded)
+          }
