@@ -6,6 +6,8 @@ on:
       - master
       - main
   push:
+    branches-ignore:
+      - codex/nodeenv-powershell-timing
 
 jobs:
   test:

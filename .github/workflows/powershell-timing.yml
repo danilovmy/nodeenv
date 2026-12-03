@@ -1,0 +1,63 @@
+name: Windows PowerShell test timing
+
+on:
+  push:
+    branches:
+      - codex/nodeenv-powershell-timing
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: 7af2752043d034d66fe56c451c28d130dccd702a
+          path: before
+          persist-credentials: false
+
+      - uses: actions/checkout@v7
+        with:
+          path: after
+          persist-credentials: false
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.13'
+
+      - name: Install test dependencies
+        working-directory: before
+        run: python -m pip install -r requirements-dev.txt
+
+      - name: Time PowerShell tests before and after grouping
+        shell: pwsh
+        env:
+          LANG: en_US.UTF-8
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          python --version
+          foreach ($variant in 'before', 'after') {
+            Push-Location $variant
+            try {
+              $env:PYTHONPATH = (Get-Location).Path
+              $timer = [Diagnostics.Stopwatch]::StartNew()
+              python -m coverage run -p -m pytest -m 'not integration' tests/test_activate_win.py -k ps1 --durations=0 --color=no |
+                Tee-Object -Variable lines
+              $timer.Stop()
+            } finally {
+              Pop-Location
+            }
+            $elapsed = 'Wall time {0:F2}s' -f $timer.Elapsed.TotalSeconds
+            $timings = $lines | Where-Object {
+              $_ -match '^\s*([\d.]+s\s+(call|setup|teardown)\s|=+.*\d+ passed)'
+            }
+            $details = @($elapsed) + @($timings)
+            @("### $variant", '', '~~~text') + $details + @('~~~', '') |
+              Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            $encoded = ($details -join "`n").Replace('%', '%25').Replace("`n", '%0A')
+            Write-Output ('::notice title=Timing {0}::{1}' -f $variant, $encoded)
+          }
